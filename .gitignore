@@ -1,0 +1,10 @@
+node_modules/
+.env
+data.json
+*.output
+screenshot-*.png
+check-*.png
+new-mobile-*.png
+gen-icons.js
+test-ui.mjs
+screenshot-mobile.mjs
