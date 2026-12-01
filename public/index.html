@@ -300,6 +300,53 @@
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
 
+    /* ===== SEARCHABLE PRODUCT SELECT ===== */
+    .product-search-wrap { position: relative; }
+    .product-dropdown {
+      display: none;
+      position: absolute; top: calc(100% + 2px); left: 0; right: 0;
+      background: #fff;
+      border: 1.5px solid var(--blue);
+      border-radius: var(--radius-sm);
+      max-height: 240px; overflow-y: auto;
+      z-index: 100;
+      box-shadow: var(--shadow-md);
+    }
+    .product-dropdown.open { display: block; }
+    .dropdown-item {
+      padding: 11px 14px; cursor: pointer;
+      border-bottom: 1px solid var(--gray-100);
+      transition: background .1s;
+    }
+    .dropdown-item:last-child { border-bottom: none; }
+    .dropdown-item:hover { background: var(--blue-light); }
+    .dropdown-item-name { font-size: 15px; font-weight: 600; display: block; }
+    .dropdown-item-meta { font-size: 12px; color: var(--gray-400); display: block; margin-top: 2px; }
+    .dropdown-empty { color: var(--gray-400); font-size: 14px; font-style: italic; cursor: default; padding: 14px; }
+    .dropdown-empty:hover { background: none; }
+
+    /* ===== LOAD ERROR BANNER ===== */
+    .load-error-banner {
+      display: none; align-items: center; gap: 10px;
+      background: var(--red-light); color: var(--red);
+      border: 1px solid #fecaca;
+      border-radius: var(--radius-sm);
+      padding: 12px 16px; margin-bottom: 12px;
+      font-size: 14px; font-weight: 500;
+    }
+    .load-error-banner span { flex: 1; }
+    .load-error-banner button {
+      background: var(--red); color: #fff;
+      border: none; border-radius: 6px;
+      padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* ===== EXPIRY BADGE ===== */
+    .expiry-expired { background: var(--red-light); color: var(--red); }
+    .expiry-soon    { background: var(--yellow-light); color: var(--yellow); }
+    .expiry-ok      { background: var(--gray-100); color: var(--gray-500); }
+
     /* ===== ADD BTN FLOATING ===== */
     .fab {
       position: fixed; bottom: 80px; right: 16px;
@@ -338,6 +385,11 @@
 </nav>
 
 <main>
+
+  <div class="load-error-banner" id="load-error">
+    <span>⚠ Không tải được dữ liệu. Kiểm tra kết nối mạng.</span>
+    <button onclick="retryLoad()">Thử lại</button>
+  </div>
 
   <!-- ===== TAB: SẢN PHẨM ===== -->
   <div id="tab-products" class="tab-panel active">
@@ -381,9 +433,12 @@
           <!-- Sản phẩm -->
           <div class="form-group">
             <label>Sản phẩm *</label>
-            <select id="txn-product" required>
-              <option value="">-- Chọn sản phẩm --</option>
-            </select>
+            <div class="product-search-wrap" id="product-select-wrap">
+              <input type="text" id="txn-product-search"
+                placeholder="🔍 Tìm hoặc chọn sản phẩm..."
+                autocomplete="off" />
+              <div class="product-dropdown" id="product-dropdown"></div>
+            </div>
           </div>
 
           <!-- Số lượng + đơn vị -->
@@ -487,6 +542,10 @@
           <option value="lít">Lít</option>
         </select>
       </div>
+      <div class="form-group">
+        <label>Hạn sử dụng <span style="font-weight:400;color:var(--gray-400)">(không bắt buộc)</span></label>
+        <input type="date" id="product-expiry" />
+      </div>
     </div>
     <div class="form-actions">
       <button class="btn btn-primary btn-full" onclick="saveProduct()" id="product-save-btn">Lưu sản phẩm</button>
@@ -498,7 +557,7 @@
 </div>
 
 <script>
-  let products = [], transactions = [], editingProductId = null;
+  let products = [], transactions = [], editingProductId = null, selectedProductId = null;
 
   // ===== DATETIME =====
   function nowLocalInput() {
@@ -514,6 +573,21 @@
     const d = new Date(iso);
     return d.toLocaleTimeString('vi-VN',{hour12:false,hour:'2-digit',minute:'2-digit'}) + ' · ' + d.toLocaleDateString('vi-VN');
   }
+  function fmtDate(dateStr) {
+    if (!dateStr) return '';
+    const [y,m,d] = dateStr.split('-');
+    return `${d}/${m}/${y}`;
+  }
+  function expiryBadge(dateStr) {
+    if (!dateStr) return '';
+    const today = new Date(); today.setHours(0,0,0,0);
+    const exp = new Date(dateStr + 'T00:00:00');
+    const diff = Math.floor((exp - today) / 86400000);
+    const label = `HSD: ${fmtDate(dateStr)}`;
+    if (diff < 0)  return `<span class="badge expiry-expired">⚠ ${label}</span>`;
+    if (diff <= 30) return `<span class="badge expiry-soon">${label}</span>`;
+    return `<span class="badge expiry-ok">${label}</span>`;
+  }
 
   // ===== TABS =====
   const TABS = ['products','transaction','inventory','history'];
@@ -525,7 +599,7 @@
     document.getElementById('fab-add').style.display = tab === 'products' ? 'flex' : 'none';
     if (tab==='inventory') renderInventory();
     if (tab==='history')   { populateHistoryFilter(); renderHistory(); }
-    if (tab==='transaction') populateTxnSelect();
+    if (tab==='transaction') refreshTxnDropdown();
   }
 
   // ===== API =====
@@ -539,7 +613,9 @@
     return data;
   }
   async function fetchAll() {
-    [products, transactions] = await Promise.all([api('GET','/products'), api('GET','/transactions')]);
+    const [p, t] = await Promise.all([api('GET','/products'), api('GET','/transactions')]);
+    if (!Array.isArray(p) || !Array.isArray(t)) throw new Error('Dữ liệu không hợp lệ');
+    products = p; transactions = t;
   }
 
   // ===== ESCAPE =====
@@ -556,13 +632,15 @@
       return;
     }
     el.innerHTML = products.map(p => {
-      const cls = p.stock === 0 ? 'stock-zero' : p.stock < 10 ? 'stock-low' : 'stock-ok';
       const color = p.stock === 0 ? 'var(--red)' : p.stock < 10 ? 'var(--yellow)' : 'var(--green)';
       return `
       <div class="p-card">
         <div class="p-card-info">
           <div class="p-card-name">${esc(p.name)}</div>
-          <div class="p-card-unit"><span class="unit-tag">${esc(p.unit)}</span></div>
+          <div class="p-card-unit" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+            <span class="unit-tag">${esc(p.unit)}</span>
+            ${expiryBadge(p.expiryDate)}
+          </div>
         </div>
         <div class="p-card-stock">
           <div class="p-stock-num" style="color:${color}">${p.stock}</div>
@@ -584,10 +662,12 @@
       document.getElementById('product-modal-title').textContent = 'Sửa sản phẩm';
       document.getElementById('product-name').value = p.name;
       document.getElementById('product-unit').value = p.unit;
+      document.getElementById('product-expiry').value = p.expiryDate || '';
     } else {
       document.getElementById('product-modal-title').textContent = 'Thêm sản phẩm';
       document.getElementById('product-name').value = '';
       document.getElementById('product-unit').value = '';
+      document.getElementById('product-expiry').value = '';
     }
     document.getElementById('product-modal-overlay').classList.add('open');
     setTimeout(() => document.getElementById('product-name').focus(), 100);
@@ -601,12 +681,15 @@
   async function saveProduct() {
     const name = document.getElementById('product-name').value.trim();
     const unit = document.getElementById('product-unit').value;
+    const expiryDate = document.getElementById('product-expiry').value || null;
     if (!name) return showAlert('product-alert-error','Vui lòng nhập tên sản phẩm');
     if (!unit) return showAlert('product-alert-error','Vui lòng chọn đơn vị');
     const btn = document.getElementById('product-save-btn');
     btn.disabled = true;
     try {
-      editingProductId ? await api('PUT','/products/'+editingProductId,{name,unit}) : await api('POST','/products',{name,unit});
+      editingProductId
+        ? await api('PUT','/products/'+editingProductId,{name,unit,expiryDate})
+        : await api('POST','/products',{name,unit,expiryDate});
       await fetchAll(); renderProducts();
       document.getElementById('product-modal-overlay').classList.remove('open');
     } catch(err) { showAlert('product-alert-error', err.message); }
@@ -619,7 +702,65 @@
     catch(err) { alert(err.message); }
   }
 
-  // ===== TRANSACTION =====
+  // ===== TRANSACTION – SEARCHABLE COMBOBOX =====
+  function openProductDropdown() {
+    const q = (document.getElementById('txn-product-search').value || '').toLowerCase();
+    const dropdown = document.getElementById('product-dropdown');
+    const filtered = products.filter(p => !q || p.name.toLowerCase().includes(q));
+    if (filtered.length === 0) {
+      dropdown.innerHTML = '<div class="dropdown-empty">Không tìm thấy sản phẩm</div>';
+    } else {
+      dropdown.innerHTML = filtered.map(p => {
+        const expiry = p.expiryDate ? ` · HSD: ${fmtDate(p.expiryDate)}` : '';
+        return `<div class="dropdown-item" onmousedown="selectTxnProduct('${p.id}')">
+          <span class="dropdown-item-name">${esc(p.name)}</span>
+          <span class="dropdown-item-meta">${esc(p.unit)} · còn ${p.stock}${expiry}</span>
+        </div>`;
+      }).join('');
+    }
+    dropdown.classList.add('open');
+  }
+
+  function closeProductDropdown() {
+    document.getElementById('product-dropdown').classList.remove('open');
+    const input = document.getElementById('txn-product-search');
+    if (selectedProductId) {
+      const p = products.find(x => x.id === selectedProductId);
+      input.value = p ? p.name : '';
+    } else {
+      input.value = '';
+    }
+  }
+
+  function selectTxnProduct(id) {
+    const p = products.find(x => x.id === id);
+    if (!p) return;
+    selectedProductId = id;
+    document.getElementById('txn-product-search').value = p.name;
+    document.getElementById('txn-unit').value = p.unit;
+    document.getElementById('product-dropdown').classList.remove('open');
+  }
+
+  function refreshTxnDropdown() {
+    // Validate the selected product still exists after data refresh
+    if (selectedProductId && !products.find(p => p.id === selectedProductId)) {
+      selectedProductId = null;
+      document.getElementById('txn-product-search').value = '';
+      document.getElementById('txn-unit').value = '';
+    } else if (selectedProductId) {
+      // Update unit in case it changed
+      const p = products.find(x => x.id === selectedProductId);
+      if (p) document.getElementById('txn-unit').value = p.unit;
+    }
+  }
+
+  function initProductSearch() {
+    const input = document.getElementById('txn-product-search');
+    input.addEventListener('focus', openProductDropdown);
+    input.addEventListener('input', openProductDropdown);
+    input.addEventListener('blur', closeProductDropdown);
+  }
+
   function selectTxnType(type) {
     document.getElementById('btn-import').classList.toggle('selected', type==='import');
     document.getElementById('btn-export').classList.toggle('selected', type==='export');
@@ -630,23 +771,11 @@
     btn.className = 'btn btn-full ' + (isImport ? 'btn-success' : 'btn-danger');
   }
 
-  function populateTxnSelect() {
-    const sel = document.getElementById('txn-product');
-    const cur = sel.value;
-    sel.innerHTML = '<option value="">-- Chọn sản phẩm --</option>' +
-      products.map(p => `<option value="${p.id}" data-unit="${esc(p.unit)}">${esc(p.name)} (còn: ${p.stock} ${esc(p.unit)})</option>`).join('');
-    sel.value = cur;
-    sel.onchange = () => {
-      const opt = sel.options[sel.selectedIndex];
-      document.getElementById('txn-unit').value = opt.dataset.unit || '';
-    };
-  }
-
   async function submitTransaction(e) {
     e.preventDefault();
     hideAlert('txn-alert-error'); hideAlert('txn-alert-success');
     const type = document.querySelector('input[name="txn-type"]:checked').value;
-    const productId = document.getElementById('txn-product').value;
+    const productId = selectedProductId;
     const quantity  = document.getElementById('txn-qty').value;
     const note      = document.getElementById('txn-note').value;
     const txnTimeVal = document.getElementById('txn-time').value;
@@ -655,7 +784,7 @@
     btn.disabled = true;
     try {
       await api('POST','/transactions',{type,productId,quantity,note,timestamp:localInputToISO(txnTimeVal)});
-      await fetchAll(); populateTxnSelect(); renderProducts();
+      await fetchAll(); refreshTxnDropdown(); renderProducts();
       const p = products.find(x => x.id === productId);
       showAlert('txn-alert-success', `✅ Đã ${type==='import'?'nhập':'xuất'} ${quantity} ${p?.unit||''} ${p?.name||''}. Tồn kho: ${p?.stock||0} ${p?.unit||''}`);
       document.getElementById('txn-qty').value = '';
@@ -669,6 +798,9 @@
     document.getElementById('txn-form').reset();
     document.getElementById('txn-unit').value = '';
     document.getElementById('txn-time').value = nowLocalInput();
+    document.getElementById('txn-product-search').value = '';
+    document.getElementById('product-dropdown').classList.remove('open');
+    selectedProductId = null;
     selectTxnType('import');
     hideAlert('txn-alert-error'); hideAlert('txn-alert-success');
   }
@@ -699,7 +831,10 @@
       <div class="inv-card">
         <div class="inv-info">
           <div class="inv-name">${esc(p.name)}</div>
-          <div class="inv-unit"><span class="unit-tag">${esc(p.unit)}</span></div>
+          <div class="inv-unit" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+            <span class="unit-tag">${esc(p.unit)}</span>
+            ${expiryBadge(p.expiryDate)}
+          </div>
         </div>
         <div class="inv-stock">
           <div class="inv-num" style="color:${color}">${p.stock}</div>
@@ -773,7 +908,10 @@
 
   // ===== KEYBOARD =====
   document.addEventListener('keydown', e => {
-    if (e.key==='Escape') closeProductModal();
+    if (e.key==='Escape') {
+      closeProductModal();
+      document.getElementById('product-dropdown').classList.remove('open');
+    }
     if (e.key==='Enter' && document.getElementById('product-modal-overlay').classList.contains('open')) {
       e.preventDefault(); saveProduct();
     }
@@ -796,13 +934,27 @@
   // ===== SERVICE WORKER =====
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
-  // ===== INIT =====
-  (async () => {
+  // ===== LOAD / RETRY =====
+  async function initApp() {
     await fetchAll();
     renderProducts();
-    populateTxnSelect();
+    refreshTxnDropdown();
     document.getElementById('txn-time').value = nowLocalInput();
     document.getElementById('fab-add').style.display = 'flex';
+    document.getElementById('load-error').style.display = 'none';
+  }
+
+  async function retryLoad() {
+    document.getElementById('load-error').style.display = 'none';
+    try { await initApp(); }
+    catch(err) { document.getElementById('load-error').style.display = 'flex'; }
+  }
+
+  // ===== INIT =====
+  (async () => {
+    initProductSearch();
+    try { await initApp(); }
+    catch(err) { document.getElementById('load-error').style.display = 'flex'; }
   })();
 </script>
 </body>

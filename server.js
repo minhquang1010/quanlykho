@@ -43,13 +43,13 @@ app.get('/api/products', async (req, res) => {
 
 app.post('/api/products', async (req, res) => {
   try {
-    const { name, unit } = req.body;
+    const { name, unit, expiryDate } = req.body;
     if (!name || !unit) return res.status(400).json({ error: 'Thiếu tên hoặc đơn vị' });
 
     const dup = await col('products').findOne({ name: { $regex: new RegExp(`^${name.trim()}$`, 'i') } });
     if (dup) return res.status(400).json({ error: 'Tên sản phẩm đã tồn tại' });
 
-    const product = { id: randomUUID(), name: name.trim(), unit, stock: 0, createdAt: new Date().toISOString() };
+    const product = { id: randomUUID(), name: name.trim(), unit, stock: 0, expiryDate: expiryDate || null, createdAt: new Date().toISOString() };
     await col('products').insertOne(product);
     const { _id, ...result } = product;
     res.json(result);
@@ -58,7 +58,7 @@ app.post('/api/products', async (req, res) => {
 
 app.put('/api/products/:id', async (req, res) => {
   try {
-    const { name, unit } = req.body;
+    const { name, unit, expiryDate } = req.body;
     if (!name || !unit) return res.status(400).json({ error: 'Thiếu tên hoặc đơn vị' });
 
     const dup = await col('products').findOne({
@@ -69,7 +69,7 @@ app.put('/api/products/:id', async (req, res) => {
 
     const updated = await col('products').findOneAndUpdate(
       { id: req.params.id },
-      { $set: { name: name.trim(), unit } },
+      { $set: { name: name.trim(), unit, expiryDate: expiryDate || null } },
       { returnDocument: 'after', projection: { _id: 0 } }
     );
     if (!updated) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
